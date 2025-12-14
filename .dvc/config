@@ -1,0 +1,5 @@
+[core]
+    remote = myremote
+['remote "myremote"']
+    url = gs://oppe2mock
+    credentialpath = ../Cred.json

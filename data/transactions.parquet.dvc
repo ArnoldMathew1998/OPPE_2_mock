@@ -1,0 +1,5 @@
+outs:
+- md5: 0594a37dd711b66a77a0dbd0d47e843b
+  size: 41819722
+  hash: md5
+  path: transactions.parquet

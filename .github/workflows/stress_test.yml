@@ -1,0 +1,123 @@
+name: Stress Test — GKE Deployment
+
+on:
+  workflow_dispatch:
+
+jobs:
+  stress-test:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    env:
+      GKE_CLUSTER: ${{ secrets.GKE_CLUSTER }}
+      GCP_REGION: ${{ secrets.GCP_REGION }}
+      GCP_KEY_JSON: ${{ secrets.GCP_KEY_JSON }}
+      SERVICE_URL: ${{ secrets.SERVICE_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup CML
+        uses: iterative/setup-cml@v2
+        with:
+          version: latest
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ env.GCP_KEY_JSON }}
+
+      - name: Configure GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER }}
+          location: ${{ env.GCP_REGION }}
+
+      - name: Install wrk
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y wrk jq
+
+      - name: Phase 1 - Normal AutoScaling (1–3 pods)
+        run: |
+          echo "## Phase 1 - Normal AutoScaling (1–3 pods)" > stress_report.md
+          echo 'wrk.method = "POST"
+          wrk.body = "{\"V1\":-1.3598071336738,\"V2\":-0.0727811733098497,\"V3\":2.53634673796914,\"V4\":1.37815522427443,\"V5\":-0.338320769942518,\"V6\":0.462387777762292,\"V7\":0.239598554061257,\"V8\":0.0986979012610507,\"V9\":0.363786969611213,\"V10\":0.0907941719789316,\"V11\":-0.551599533260813,\"V12\":-0.617800855762348,\"V13\":-0.991389847235408,\"V14\":-0.311169353699879,\"V15\":1.46817697209427,\"V16\":-0.470400525259478,\"V17\":0.207971241929242,\"V18\":0.0257905801985591,\"V19\":0.403992960255733,\"V20\":0.251412098239705,\"V21\":-0.018306777944153,\"V22\":0.277837575558899,\"V23\":-0.110473910188767,\"V24\":0.0669280749146731,\"V25\":0.128539358273528,\"V26\":-0.189114843888824,\"V27\":0.133558376740387,\"V28\":-0.0210530534538215,\"Amount\":149.62}"
+          wrk.headers["Content-Type"] = "application/json"
+          ' > post.lua
+      
+          echo "\`\`\`" >> stress_report.md
+          wrk -t8 -c1000 -d30s -s post.lua $SERVICE_URL > wrk_phase1.txt 2>&1
+          cat wrk_phase1.txt >> stress_report.md
+          echo "\`\`\`" >> stress_report.md
+
+          # Extract key metrics
+          REQ_SEC=$(grep "Requests/sec" wrk_phase1.txt | awk '{print $2}')
+          LATENCY=$(grep "Latency" wrk_phase1.txt | awk '{print $2, $3}')
+          TRANSFER=$(grep "Transfer/sec" wrk_phase1.txt | awk '{print $2, $3}')
+          echo "### 📊 Phase 1 Summary" >> stress_report.md
+          echo "| Metric | Value |" >> stress_report.md
+          echo "|:--------|:--------|" >> stress_report.md
+          echo "| Requests/sec | ${REQ_SEC} |" >> stress_report.md
+          echo "| Avg Latency | ${LATENCY} |" >> stress_report.md
+          echo "| Transfer/sec | ${TRANSFER} |" >> stress_report.md
+
+          echo "### 📈 HPA and Pod Status After Phase 1" >> stress_report.md
+          kubectl get hpa fraud-detection-fastapi-hpa >> stress_report.md
+          echo " " >> stress_report.md
+
+      - name: Restrict autoscaling to 1 pod for bottleneck simulation
+        run: |
+          kubectl patch hpa fraud-detection-fastapi-hpa -p '{"spec":{"maxReplicas":1}}'
+          sleep 20
+          echo "### Restricted autoscaling to 1 pod" >> stress_report.md
+          kubectl get hpa fraud-detection-fastapi-hpa >> stress_report.md
+          echo " " >> stress_report.md
+
+      - name: Phase 2 - Bottleneck Test
+        run: |
+          echo "## Phase 2 - Bottleneck Test (1 Pod, 2000 concurrent requests)" >> stress_report.md
+          echo 'wrk.method = "POST"
+          wrk.body = "{\"V1\":-1.3598071336738,\"V2\":-0.0727811733098497,\"V3\":2.53634673796914,\"V4\":1.37815522427443,\"V5\":-0.338320769942518,\"V6\":0.462387777762292,\"V7\":0.239598554061257,\"V8\":0.0986979012610507,\"V9\":0.363786969611213,\"V10\":0.0907941719789316,\"V11\":-0.551599533260813,\"V12\":-0.617800855762348,\"V13\":-0.991389847235408,\"V14\":-0.311169353699879,\"V15\":1.46817697209427,\"V16\":-0.470400525259478,\"V17\":0.207971241929242,\"V18\":0.0257905801985591,\"V19\":0.403992960255733,\"V20\":0.251412098239705,\"V21\":-0.018306777944153,\"V22\":0.277837575558899,\"V23\":-0.110473910188767,\"V24\":0.0669280749146731,\"V25\":0.128539358273528,\"V26\":-0.189114843888824,\"V27\":0.133558376740387,\"V28\":-0.0210530534538215,\"Amount\":149.62}"
+          wrk.headers["Content-Type"] = "application/json"
+          ' > post.lua
+      
+          echo "\`\`\`" >> stress_report.md
+          wrk -t8 -c2000 -d30s -s post.lua $SERVICE_URL > wrk_phase2.txt 2>&1
+          cat wrk_phase2.txt >> stress_report.md
+          echo "\`\`\`" >> stress_report.md
+
+          REQ_SEC=$(grep "Requests/sec" wrk_phase2.txt | awk '{print $2}')
+          LATENCY=$(grep "Latency" wrk_phase2.txt | awk '{print $2, $3}')
+          TRANSFER=$(grep "Transfer/sec" wrk_phase2.txt | awk '{print $2, $3}')
+          echo "### 📊 Phase 2 Summary" >> stress_report.md
+          echo "| Metric | Value |" >> stress_report.md
+          echo "|:--------|:--------|" >> stress_report.md
+          echo "| Requests/sec | ${REQ_SEC} |" >> stress_report.md
+          echo "| Avg Latency | ${LATENCY} |" >> stress_report.md
+          echo "| Transfer/sec | ${TRANSFER} |" >> stress_report.md
+          echo " " >> stress_report.md
+
+      - name: Restore original HPA settings
+        run: |
+          kubectl patch hpa fraud-detection-fastapi-hpa -p '{"spec":{"maxReplicas":3}}'
+          echo "### ✅ Restored original HPA settings after phase 2" >> stress_report.md
+          kubectl get hpa fraud-detection-fastapi-hpa >> stress_report.md
+
+      - name: Publish stress test report
+        env:
+          REPO_TOKEN: ${{ secrets.CML_TOKEN }}
+        run: |
+          echo "### 🧾 Stress Test Summary"
+          echo "Below is the performance comparison between **normal autoscaling** and **bottleneck test (1 pod)**."
+          cml comment create --target=commit --publish stress_report.md
+
+      - name: Upload stress test report as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-test-report
+          path: stress_report.md

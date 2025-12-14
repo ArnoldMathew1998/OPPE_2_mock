@@ -1,0 +1,12 @@
+project: credit_transaction_project
+registry: gs://oppe2mock/feast/registry.db
+provider: local
+
+online_store:
+  type: sqlite
+  path: online_store.db
+
+offline_store:
+  type: file
+
+entity_key_serialization_version: 3
